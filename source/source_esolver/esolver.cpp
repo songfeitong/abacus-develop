@@ -7,6 +7,7 @@
 #ifdef __LCAO
 #include "esolver_dm2rho.h"
 #include "esolver_double_xc.h"
+#include "esolver_gethso.h"
 #include "esolver_gets.h"
 #include "esolver_ks_lcao.h"
 #include "esolver_ks_lcao_tddft.h"
@@ -201,6 +202,17 @@ ESolver* init_esolver(const Input_para& inp, UnitCell& ucell)
             else
             {
                 return new ESolver_GetS();
+            }
+        }
+        else if (PARAM.inp.calculation == "get_hso")
+        {
+            if (PARAM.globalv.gamma_only_local)
+            {
+                ModuleBase::WARNING_QUIT("ESolver", "get_hso is not implemented for gamma_only");
+            }
+            else
+            {
+                return new ESolver_GetHSO();
             }
         }
         else if (PARAM.inp.deepks_out_base != "none")

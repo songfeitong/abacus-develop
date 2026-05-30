@@ -19,6 +19,7 @@ if(ENABLE_LCAO)
       esolver_ks_lcao.cpp
       esolver_ks_lcao_tddft.cpp
       esolver_gets.cpp
+      esolver_gethso.cpp
       lcao_others.cpp
       esolver_dm2rho.cpp
       esolver_double_xc.cpp
@@ -42,4 +43,3 @@ if(BUILD_TESTING)
     add_subdirectory(test)
   endif()
 endif()
-

@@ -79,6 +79,10 @@ A file named `sr_nao.csr` will be generated in the working directory, which cont
 These numerical atomic orbitals are ordered from outer to inner loop as atom, angular quantum number $l$, zeta (multiple radial orbitals corresponding to each $l$), and magnetic quantum number $m$. 
 When `nspin` is set to 4, the dimension of the overlap matrix is (2 $\times$ nlocal) $\times$ (2 $\times$ nlocal). In this case, the numerical atomic orbitals are ordered from outer to inner loop as atom, angular quantum number $l$, zeta (multiple radial orbitals corresponding to each $l$), magnetic quantum number $m$, and npol (index of spin, ranges from 0 to 1).
 
+## get_hso
+We also offer the option of only calculating the real-space spinor SOC Hamiltonian without running SCF. Set [calculation](../input_files/input-main.md#calculation) to `get_hso` for LCAO calculations with fully relativistic norm-conserving pseudopotentials, `nspin 4`, `lspinorb 1`, and `gamma_only 0`.
+
+The files `hsocrs1_nao.csr` and `soc_meta.json` will be generated in `OUT.${suffix}`. If [out_mat_hs2](../input_files/input-main.md#out_mat_hs2) is set to true, `vnl_totalrs1_nao.csr` and `vnl_scalarrs1_nao.csr` will also be written for checking the nonlocal decomposition.
 
 ## examples
 We provide [examples](https://github.com/deepmodeling/abacus-develop/tree/develop/examples/matrix_hs) of outputting the matrices. There are four examples:

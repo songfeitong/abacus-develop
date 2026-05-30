@@ -129,7 +129,7 @@ Second element (BFGS variant, only when first element is bfgs):
         item.reset_value = [](const Input_Item& item, Parameter& para) {
             const std::string& calculation = para.input.calculation;
             const std::vector<std::string> singlelist
-                = {"scf", "nscf", "get_s", "get_pchg", "get_wf", "test_memory", "test_neighbour", "gen_bessel"};
+                = {"scf", "nscf", "get_s", "get_hso", "get_pchg", "get_wf", "test_memory", "test_neighbour", "gen_bessel"};
             if (std::find(singlelist.begin(), singlelist.end(), calculation) != singlelist.end())
             {
                 if (para.input.relax_nmax != 0)

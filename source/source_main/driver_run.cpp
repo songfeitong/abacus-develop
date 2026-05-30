@@ -83,7 +83,7 @@ void Driver::driver_run()
         Relax_Driver rl_driver;
         rl_driver.relax_driver(p_esolver, ucell, PARAM.inp);
     }
-    else if (cal == "get_s")
+    else if (cal == "get_s" || cal == "get_hso")
     {
         p_esolver->runner(ucell, 0);
     }

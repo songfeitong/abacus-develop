@@ -444,7 +444,7 @@ Also controled by out_freq_ion and out_app_flag.
         item.unit = "";
         item.availability = "";
         item.reset_value = [](const Input_Item& item, Parameter& para) {
-            const std::vector<std::string> offlist = {"nscf", "get_s", "get_pchg", "get_wf"};
+            const std::vector<std::string> offlist = {"nscf", "get_s", "get_hso", "get_pchg", "get_wf"};
             if (std::find(offlist.begin(), offlist.end(), para.input.calculation) != offlist.end())
             {
                 para.input.out_stru = false;
@@ -522,7 +522,7 @@ Also controled by out_freq_ion and out_app_flag.
         item.annotation = "output H(R) and S(R) matrix";
         item.category = "Output information";
         item.type = R"(Boolean \[Integer\](optional))";
-        item.description = "Whether to print files containing the Hamiltonian matrix and overlap matrix into files in the directory OUT.${suffix}. For more information, please refer to hs_matrix.md."
+        item.description = "Whether to print files containing the Hamiltonian matrix and overlap matrix into files in the directory OUT.${suffix}. For calculation get_hso, this switch also prints total/scalar nonlocal debug matrices. For more information, please refer to hs_matrix.md."
                           "\n\n[NOTE] In the 3.10-LTS version, the file names are data-HR-sparse_SPIN0.csr and data-SR-sparse_SPIN0.csr, etc.";
         item.default_value = "False [8]";
         item.unit = "Ry";
