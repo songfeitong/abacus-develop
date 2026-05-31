@@ -18,14 +18,33 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <complex>
 #include <fstream>
+#ifdef _OPENMP
+#include <unordered_set>
+#endif
 #include <unordered_map>
+#include <vector>
 
 namespace
 {
 
 using Complex = std::complex<double>;
+
+struct ProjectorCoeff
+{
+    ProjectorCoeff(const int p1_in, const int p2_in, const Complex& value_in)
+        : p1(p1_in), p2(p2_in), value(value_in)
+    {
+    }
+
+    int p1 = 0;
+    int p2 = 0;
+    Complex value = Complex(0.0, 0.0);
+};
+
+using ProjectorCoeffTable = std::array<std::vector<ProjectorCoeff>, 4>;
 
 enum class NonlocalCoeffMode
 {
@@ -129,12 +148,44 @@ Complex nonlocal_coeff(const Atom_pseudo& pp, const int is, const int p1, const 
     return pp.d_so(is, p1, p2);
 }
 
+std::vector<ProjectorCoeffTable> build_coeff_tables(const UnitCell& ucell, const NonlocalCoeffMode mode)
+{
+    ModuleBase::timer::start("ESolver_GetHSO", "build_coeff_tables");
+    constexpr double coeff_threshold = 1.0e-12;
+    std::vector<ProjectorCoeffTable> tables(ucell.ntype);
+
+    for (int it = 0; it < ucell.ntype; ++it)
+    {
+        const Atom_pseudo& pp = ucell.atoms[it].ncpp;
+        for (int is = 0; is < 4; ++is)
+        {
+            auto& coeffs = tables[it][is];
+            coeffs.reserve(pp.non_zero_count_soc[is]);
+            for (int p1 = 0; p1 < pp.nproj_soc; ++p1)
+            {
+                for (int p2 = 0; p2 < pp.nproj_soc; ++p2)
+                {
+                    const Complex coeff = nonlocal_coeff(pp, is, p1, p2, mode);
+                    if (std::abs(coeff) > coeff_threshold)
+                    {
+                        coeffs.push_back({p1, p2, coeff});
+                    }
+                }
+            }
+        }
+    }
+
+    ModuleBase::timer::end("ESolver_GetHSO", "build_coeff_tables");
+    return tables;
+}
+
 std::vector<AdjacentAtomInfo> initialize_hso_container(const UnitCell& ucell,
                                                        const Grid_Driver& grid,
                                                        const Parallel_Orbitals& pv,
                                                        const std::vector<double>& orb_cutoffs,
                                                        hamilt::HContainer<Complex>& hso)
 {
+    ModuleBase::timer::start("ESolver_GetHSO", "initialize_hso_container");
     std::vector<AdjacentAtomInfo> adjs_all;
     adjs_all.reserve(ucell.nat);
 
@@ -192,22 +243,20 @@ std::vector<AdjacentAtomInfo> initialize_hso_container(const UnitCell& ucell,
     }
 
     hso.allocate(nullptr, true);
+    ModuleBase::timer::end("ESolver_GetHSO", "initialize_hso_container");
     return adjs_all;
 }
 
 void cal_hso_ijr(const UnitCell& ucell,
                  const int iat1,
                  const int iat2,
-                 const int T0,
                  const Parallel_Orbitals& pv,
                  const std::unordered_map<int, std::vector<double>>& nlm1_all,
                  const std::unordered_map<int, std::vector<double>>& nlm2_all,
-                 const NonlocalCoeffMode mode,
+                 const ProjectorCoeffTable& coeff_table,
                  Complex* data_pointer)
 {
     const int npol = ucell.get_npol();
-    const Atom_pseudo& pp = ucell.atoms[T0].ncpp;
-    const int nproj = pp.nproj_soc;
 
     const std::vector<int> row_indexes = pv.get_indexes_row(iat1);
     const std::vector<int> col_indexes = pv.get_indexes_col(iat2);
@@ -230,16 +279,9 @@ void cal_hso_ijr(const UnitCell& ucell,
             for (int is = 0; is < npol * npol; ++is)
             {
                 Complex value = Complex(0.0, 0.0);
-                for (int p1 = 0; p1 < nproj; ++p1)
+                for (const ProjectorCoeff& coeff : coeff_table[is])
                 {
-                    for (int p2 = 0; p2 < nproj; ++p2)
-                    {
-                        const Complex coeff = nonlocal_coeff(pp, is, p1, p2, mode);
-                        if (std::abs(coeff) > 1.0e-12)
-                        {
-                            value += nlm1[p1] * nlm2[p2] * coeff;
-                        }
-                    }
+                    value += nlm1[coeff.p1] * nlm2[coeff.p2] * coeff.value;
                 }
                 data_pointer[step_trace[is]] += value;
             }
@@ -253,81 +295,110 @@ void assemble_hso(const UnitCell& ucell,
                   const TwoCenterIntegrator& intor,
                   const Parallel_Orbitals& pv,
                   const std::vector<AdjacentAtomInfo>& adjs_all,
-                  const NonlocalCoeffMode mode,
+                  const std::vector<ProjectorCoeffTable>& coeff_tables,
                   hamilt::HContainer<Complex>& hso)
 {
+    ModuleBase::timer::start("ESolver_GetHSO", "assemble_hso");
     const int npol = ucell.get_npol();
 
-    for (int iat0 = 0; iat0 < ucell.nat; ++iat0)
+#ifdef _OPENMP
+#pragma omp parallel
     {
-        const ModuleBase::Vector3<double> tau0 = ucell.get_tau(iat0);
-        int T0 = 0;
-        int I0 = 0;
-        ucell.iat2iait(iat0, &I0, &T0);
-        const AdjacentAtomInfo& adjs = adjs_all[iat0];
-
-        std::vector<std::unordered_map<int, std::vector<double>>> nlm_tot(adjs.adj_num + 1);
-        for (int ad = 0; ad < adjs.adj_num + 1; ++ad)
+        std::unordered_set<int> atom_row_list;
+#pragma omp for
+        for (int iat = 0; iat < ucell.nat; ++iat)
         {
-            const int T1 = adjs.ntype[ad];
-            const int I1 = adjs.natom[ad];
-            const int iat1 = ucell.itia2iat(T1, I1);
-            const ModuleBase::Vector3<double>& tau1 = adjs.adjacent_tau[ad];
-            const Atom* atom1 = &ucell.atoms[T1];
-
-            std::vector<int> all_indexes = pv.get_indexes_row(iat1);
-            std::vector<int> col_indexes = pv.get_indexes_col(iat1);
-            all_indexes.insert(all_indexes.end(), col_indexes.begin(), col_indexes.end());
-            std::sort(all_indexes.begin(), all_indexes.end());
-            all_indexes.erase(std::unique(all_indexes.begin(), all_indexes.end()), all_indexes.end());
-
-            for (int iw1l = 0; iw1l < all_indexes.size(); iw1l += npol)
-            {
-                const int iw1 = all_indexes[iw1l] / npol;
-                const int L1 = atom1->iw2l[iw1];
-                const int N1 = atom1->iw2n[iw1];
-                const int m1 = atom1->iw2m[iw1];
-                const int M1 = (m1 % 2 == 0) ? -m1 / 2 : (m1 + 1) / 2;
-
-                std::vector<std::vector<double>> nlm;
-                const ModuleBase::Vector3<double> dtau = tau0 - tau1;
-                intor.snap(T1, L1, N1, M1, T0, dtau * ucell.lat0, false, nlm);
-                nlm_tot[ad].insert({all_indexes[iw1l], nlm[0]});
-            }
+            atom_row_list.insert(iat);
         }
-
-        for (int ad1 = 0; ad1 < adjs.adj_num + 1; ++ad1)
+        if (!atom_row_list.empty())
         {
-            const int T1 = adjs.ntype[ad1];
-            const int I1 = adjs.natom[ad1];
-            const int iat1 = ucell.itia2iat(T1, I1);
-            const ModuleBase::Vector3<int>& R_index1 = adjs.box[ad1];
-            for (int ad2 = 0; ad2 < adjs.adj_num + 1; ++ad2)
+#endif
+        for (int iat0 = 0; iat0 < ucell.nat; ++iat0)
+        {
+            const ModuleBase::Vector3<double> tau0 = ucell.get_tau(iat0);
+            int T0 = 0;
+            int I0 = 0;
+            ucell.iat2iait(iat0, &I0, &T0);
+            const AdjacentAtomInfo& adjs = adjs_all[iat0];
+
+            std::vector<std::unordered_map<int, std::vector<double>>> nlm_tot(adjs.adj_num + 1);
+            for (int ad = 0; ad < adjs.adj_num + 1; ++ad)
             {
-                const int T2 = adjs.ntype[ad2];
-                const int I2 = adjs.natom[ad2];
-                const int iat2 = ucell.itia2iat(T2, I2);
-                const ModuleBase::Vector3<int>& R_index2 = adjs.box[ad2];
-                const ModuleBase::Vector3<int> R_vector(R_index2.x - R_index1.x,
-                                                        R_index2.y - R_index1.y,
-                                                        R_index2.z - R_index1.z);
-                hamilt::BaseMatrix<Complex>* matrix
-                    = hso.find_matrix(iat1, iat2, R_vector.x, R_vector.y, R_vector.z);
-                if (matrix != nullptr)
+                const int T1 = adjs.ntype[ad];
+                const int I1 = adjs.natom[ad];
+                const int iat1 = ucell.itia2iat(T1, I1);
+                const ModuleBase::Vector3<double>& tau1 = adjs.adjacent_tau[ad];
+                const Atom* atom1 = &ucell.atoms[T1];
+
+                std::vector<int> all_indexes = pv.get_indexes_row(iat1);
+#ifdef _OPENMP
+                if (atom_row_list.find(iat1) == atom_row_list.end())
                 {
-                    cal_hso_ijr(ucell,
-                                iat1,
-                                iat2,
-                                T0,
-                                pv,
-                                nlm_tot[ad1],
-                                nlm_tot[ad2],
-                                mode,
-                                matrix->get_pointer());
+                    all_indexes.clear();
+                }
+#endif
+                std::vector<int> col_indexes = pv.get_indexes_col(iat1);
+                all_indexes.insert(all_indexes.end(), col_indexes.begin(), col_indexes.end());
+                std::sort(all_indexes.begin(), all_indexes.end());
+                all_indexes.erase(std::unique(all_indexes.begin(), all_indexes.end()), all_indexes.end());
+
+                for (int iw1l = 0; iw1l < all_indexes.size(); iw1l += npol)
+                {
+                    const int iw1 = all_indexes[iw1l] / npol;
+                    const int L1 = atom1->iw2l[iw1];
+                    const int N1 = atom1->iw2n[iw1];
+                    const int m1 = atom1->iw2m[iw1];
+                    const int M1 = (m1 % 2 == 0) ? -m1 / 2 : (m1 + 1) / 2;
+
+                    std::vector<std::vector<double>> nlm;
+                    const ModuleBase::Vector3<double> dtau = tau0 - tau1;
+                    intor.snap(T1, L1, N1, M1, T0, dtau * ucell.lat0, false, nlm);
+                    nlm_tot[ad].insert({all_indexes[iw1l], nlm[0]});
+                }
+            }
+
+            for (int ad1 = 0; ad1 < adjs.adj_num + 1; ++ad1)
+            {
+                const int T1 = adjs.ntype[ad1];
+                const int I1 = adjs.natom[ad1];
+                const int iat1 = ucell.itia2iat(T1, I1);
+#ifdef _OPENMP
+                if (atom_row_list.find(iat1) == atom_row_list.end())
+                {
+                    continue;
+                }
+#endif
+                const ModuleBase::Vector3<int>& R_index1 = adjs.box[ad1];
+                for (int ad2 = 0; ad2 < adjs.adj_num + 1; ++ad2)
+                {
+                    const int T2 = adjs.ntype[ad2];
+                    const int I2 = adjs.natom[ad2];
+                    const int iat2 = ucell.itia2iat(T2, I2);
+                    const ModuleBase::Vector3<int>& R_index2 = adjs.box[ad2];
+                    const ModuleBase::Vector3<int> R_vector(R_index2.x - R_index1.x,
+                                                            R_index2.y - R_index1.y,
+                                                            R_index2.z - R_index1.z);
+                    hamilt::BaseMatrix<Complex>* matrix
+                        = hso.find_matrix(iat1, iat2, R_vector.x, R_vector.y, R_vector.z);
+                    if (matrix != nullptr)
+                    {
+                        cal_hso_ijr(ucell,
+                                    iat1,
+                                    iat2,
+                                    pv,
+                                    nlm_tot[ad1],
+                                    nlm_tot[ad2],
+                                    coeff_tables[T0],
+                                    matrix->get_pointer());
+                    }
                 }
             }
         }
+#ifdef _OPENMP
+        }
     }
+#endif
+    ModuleBase::timer::end("ESolver_GetHSO", "assemble_hso");
 }
 
 void write_matrix_csr(const UnitCell& ucell,
@@ -337,6 +408,7 @@ void write_matrix_csr(const UnitCell& ucell,
                       const std::string& label,
                       const std::string& message)
 {
+    ModuleBase::timer::start("ESolver_GetHSO", "write_matrix_csr");
     const int nbasis = matrix.get_nbasis();
     const std::string fname = PARAM.globalv.global_out_dir + filename;
     const int precision = PARAM.inp.out_mat_hs2[1];
@@ -361,6 +433,7 @@ void write_matrix_csr(const UnitCell& ucell,
         std::cout << " " << message << " file is in " << fname << std::endl;
         GlobalV::ofs_running << " " << message << " file is in " << fname << std::endl;
     }
+    ModuleBase::timer::end("ESolver_GetHSO", "write_matrix_csr");
 }
 
 void write_soc_meta(const bool write_debug_matrices)
@@ -482,11 +555,12 @@ void ESolver_GetHSO::runner(UnitCell& ucell, const int istep)
     const std::vector<AdjacentAtomInfo> adjs_all
         = initialize_hso_container(ucell, gd, this->pv, orb_.cutoffs(), hso);
 
+    const std::vector<ProjectorCoeffTable> hso_coeffs = build_coeff_tables(ucell, NonlocalCoeffMode::SocResidual);
     assemble_hso(ucell,
                  *(two_center_bundle_.overlap_orb_beta),
                  this->pv,
                  adjs_all,
-                 NonlocalCoeffMode::SocResidual,
+                 hso_coeffs,
                  hso);
     write_matrix_csr(ucell, this->pv, hso, "hsocrs1_nao.csr", "H_SOC", "SOC matrix");
 
@@ -494,11 +568,12 @@ void ESolver_GetHSO::runner(UnitCell& ucell, const int istep)
     if (write_debug_matrices)
     {
         hamilt::HContainer<Complex> vnl_total(hso);
+        const std::vector<ProjectorCoeffTable> total_coeffs = build_coeff_tables(ucell, NonlocalCoeffMode::Total);
         assemble_hso(ucell,
                      *(two_center_bundle_.overlap_orb_beta),
                      this->pv,
                      adjs_all,
-                     NonlocalCoeffMode::Total,
+                     total_coeffs,
                      vnl_total);
         write_matrix_csr(ucell,
                          this->pv,
@@ -508,11 +583,12 @@ void ESolver_GetHSO::runner(UnitCell& ucell, const int istep)
                          "total nonlocal matrix");
 
         hamilt::HContainer<Complex> vnl_scalar(hso);
+        const std::vector<ProjectorCoeffTable> scalar_coeffs = build_coeff_tables(ucell, NonlocalCoeffMode::Scalar);
         assemble_hso(ucell,
                      *(two_center_bundle_.overlap_orb_beta),
                      this->pv,
                      adjs_all,
-                     NonlocalCoeffMode::Scalar,
+                     scalar_coeffs,
                      vnl_scalar);
         write_matrix_csr(ucell,
                          this->pv,
